@@ -1,0 +1,22 @@
+# Secrets / local configuration
+.env
+
+# Local GGUF models
+models/
+
+# Python caches & build artifacts
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Generated compressed and recovered outputs
+*.lac
+*.recovered.txt
+*.gz
+ishmael.txt
+ishmael.txt

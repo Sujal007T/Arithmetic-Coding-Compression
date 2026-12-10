@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lac"
+version = "0.1.0"
+description = "LLM Arithmetic Coder — compress text using a local LLM and arithmetic coding."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "llama-cpp-python>=0.3",
+    "numpy>=1.26",
+    "typer>=0.12",
+    "rich>=13",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+]
+
+[project.scripts]
+lac = "lac.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["lac"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
