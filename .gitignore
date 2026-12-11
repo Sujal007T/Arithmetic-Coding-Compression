@@ -20,3 +20,4 @@ dist/
 *.gz
 ishmael.txt
 ishmael.txt
+.DS_Store

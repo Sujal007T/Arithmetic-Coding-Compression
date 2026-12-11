@@ -24,6 +24,7 @@ from lac.constants import (
     HEADER_SIZE,
     LAC_MAGIC,
     MODEL_FIELD_SIZE,
+    PRECISION,
     RESERVED_SIZE,
     SCALE,
 )
@@ -32,6 +33,21 @@ from lac.predictor import TokenPredictor
 _HEADER_STRUCT = struct.Struct(
     f">{len(LAC_MAGIC)}s{MODEL_FIELD_SIZE}sQQI{RESERVED_SIZE}s"
 )
+
+
+class _TrackedBitReader(BitReader):
+    """BitReader subclass tracking how many zero-pad bits are read past EOF."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.eof_reads: int = 0
+
+    def read_bit(self) -> int:
+        try:
+            return super().read_bit()
+        except StopIteration:
+            self.eof_reads += 1
+            raise
 
 
 def parse_header(data: bytes) -> tuple[str, int, int, int]:
@@ -57,19 +73,26 @@ def parse_header(data: bytes) -> tuple[str, int, int, int]:
     """
     if len(data) < HEADER_SIZE:
         raise ValueError(
-            f"Not a valid .lac file (expected at least {HEADER_SIZE} bytes, "
+            f"Truncated or invalid .lac file (expected at least {HEADER_SIZE} bytes, "
             f"got {len(data)})"
         )
 
-    magic, model_bytes, n_tokens, n_bytes, chunk_tokens, _reserved = (
-        _HEADER_STRUCT.unpack_from(data, 0)
-    )
+    try:
+        magic, model_bytes, n_tokens, n_bytes, chunk_tokens, _reserved = (
+            _HEADER_STRUCT.unpack_from(data, 0)
+        )
+    except struct.error as exc:
+        raise ValueError(f"Corrupt .lac header: {exc}") from exc
+
     if magic != LAC_MAGIC:
         raise ValueError("Not a valid .lac file (bad magic bytes)")
     if n_tokens > 0 and chunk_tokens == 0:
         raise ValueError("Invalid .lac header (chunk_tokens cannot be 0)")
 
-    model_name = model_bytes.split(b"\x00", 1)[0].decode("utf-8")
+    try:
+        model_name = model_bytes.split(b"\x00", 1)[0].decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Corrupt .lac header model name: {exc}") from exc
     return model_name, n_tokens, n_bytes, chunk_tokens
 
 
@@ -106,7 +129,10 @@ def decode_file(
         )
 
     payload = raw_data[HEADER_SIZE:]
-    reader = BitReader(payload)
+    if n_tokens > 0 and not payload:
+        raise ValueError("Truncated or corrupt .lac file: compressed payload is empty")
+
+    reader = _TrackedBitReader(payload)
     decoder = ArithmeticDecoder(reader)
 
     tokens: list[int] = []
@@ -138,13 +164,18 @@ def decode_file(
                 predictor.reset()
                 chunk_len = min(chunk_tokens, n_tokens - offset)
                 for _ in range(chunk_len):
-                    cdf = predictor.probs_cdf()
-                    value = decoder.decode_symbol(SCALE)
-                    token_id = bisect.bisect_right(cdf, value) - 1
+                    try:
+                        cdf = predictor.probs_cdf()
+                        value = decoder.decode_symbol(SCALE)
+                        token_id = bisect.bisect_right(cdf, value) - 1
 
-                    low_count = cdf[token_id]
-                    high_count = cdf[token_id + 1]
-                    decoder.update(low_count, high_count, SCALE)
+                        low_count = cdf[token_id]
+                        high_count = cdf[token_id + 1]
+                        decoder.update(low_count, high_count, SCALE)
+                    except IndexError as exc:
+                        raise ValueError(
+                            "Corrupt .lac bitstream: decoded symbol index out of range"
+                        ) from exc
                     predictor.advance(token_id)
                     tokens.append(token_id)
 
@@ -157,10 +188,15 @@ def decode_file(
                     bpc = total_bits / est_bytes if est_bytes > 0.0 else 0.0
                     progress.update(task_id, advance=1, tps=tps, bpc=bpc)
 
+    if n_tokens > 0 and reader.eof_reads > PRECISION:
+        raise ValueError(
+            "Truncated or corrupt .lac file: unexpected end of bitstream"
+        )
+
     decoded_bytes = predictor.detokenize(tokens) if tokens else b""
     if len(decoded_bytes) != n_bytes:
-        active_console.print(
-            f"[yellow]Warning: decoded {len(decoded_bytes)} bytes, "
-            f"expected {n_bytes}.[/yellow]"
+        raise ValueError(
+            f"Corrupt or truncated .lac file: decoded {len(decoded_bytes)} bytes, "
+            f"expected {n_bytes}"
         )
     return decoded_bytes

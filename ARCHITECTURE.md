@@ -346,3 +346,43 @@ tests/test_roundtrip.py
 - Max line length: 100 chars.
 - Constants imported from `lac.constants` — never magic numbers inline.
 - `Path` objects for all file paths — never raw strings.
+
+---
+
+## Data Flow
+
+```mermaid
+flowchart LR
+    A[Input text] --> B[Tokenizer: BPE]
+    B --> C[Token stream]
+    C --> D[TokenPredictor: llama_cpp]
+    D --> E[probs_cdf: softmax + scale to SCALE]
+    E --> F[ArithmeticEncoder]
+    F --> G[Bitstream]
+    G --> H[.lac file: header + payload]
+```
+
+---
+
+## Encoder/Decoder Symmetry
+
+This symmetry is why the original Ollama HTTP-based predictor failed — GPU
+floating point was not bit-exact across separate calls, so encoder and decoder
+derived different CDFs for identical context, corrupting the roundtrip.
+
+```mermaid
+sequenceDiagram
+    participant Enc as Encoder
+    participant Pred as TokenPredictor (CPU, n_gpu_layers=0)
+    participant Dec as Decoder
+    Enc->>Pred: reset()
+    Enc->>Pred: probs_cdf() for token 1
+    Pred-->>Enc: CDF (deterministic)
+    Enc->>Pred: advance(token_1)
+    Note over Enc,Dec: Encoder writes bits using CDF
+    Dec->>Pred: reset() [separate call, same model state]
+    Dec->>Pred: probs_cdf() for token 1
+    Pred-->>Dec: CDF (MUST be bit-identical to encoder's)
+    Dec->>Pred: advance(token_1)
+    Note over Enc,Dec: Decoder reads bits using same CDF
+```
